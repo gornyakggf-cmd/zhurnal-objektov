@@ -514,6 +514,25 @@
 }
 .oj-entryform input[type=text]{flex:1;min-width:140px;}
 .oj-entryform input[type=date]{width:140px;}
+
+.oj-task-fields{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 100%;min-width:0}
+.oj-task-fields[hidden]{display:none}
+.oj-task-fields label,.oj-assignee-filter{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft);min-width:0}
+.oj-task-fields select,.oj-assignee-filter select{max-width:100%;width:min(270px,100%);min-width:0}
+.oj-task-fields label:first-child{flex:1 1 270px}
+.oj-task-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:4px;font-size:12px;color:var(--ink-soft)}
+.oj-task-owner{background:var(--accent-soft);color:var(--accent);border-radius:5px;padding:2px 6px}
+.oj-task-body{flex:1;min-width:0;overflow-wrap:anywhere}
+.oj-assignee-filter{margin:8px 0}
+.oj-task-meta details{font-size:11px;cursor:pointer;user-select:text;max-width:100%;overflow-wrap:anywhere}
+.oj-task-meta summary{display:inline}
+@media(max-width:620px){
+ .oj-log-entry.is-task,.oj-tasks-summary-row{flex-wrap:wrap;gap:6px}
+ .oj-log-entry.is-task .oj-log-date,.oj-tasks-summary-row .oj-tasks-summary-obj{flex:1 0 100%;max-width:100%}
+ .oj-tasks-summary-text{overflow-wrap:anywhere}
+ .oj-log-entry-edit,.oj-entryform{min-width:0;max-width:100%}
+ .oj-entryform .entryText{flex:1 1 100%}
+}
 .oj-entrydone-label{
   display:flex;
   align-items:center;
@@ -1343,15 +1362,32 @@
     },
   };
   // Тот же интерфейс, что был у window.storage внутри Claude — только теперь
+  let journalRevision;
+  let savedObjects='[]';
+  let writeQueue=Promise.resolve(true);
   // поверх настоящей общей базы Supabase, а не локального/Claude-хранилища.
   const realStorageImpl = {
     async get(key){
-      const { data, error } = await sbClient.from('kv_store').select('value').eq('key', key).maybeSingle();
+      const { data, error } = await sbClient.from('kv_store').select('value,updated_at').eq('key', key).maybeSingle();
       if(error) throw error;
+      if(key===STORAGE_KEY) journalRevision=data?data.updated_at:null;
       if(!data) return null;
       return { key, value: JSON.stringify(data.value), shared: false };
     },
     async set(key, value){
+      if(key===STORAGE_KEY){
+        if(journalRevision===undefined) throw new Error('Сначала загрузите журнал');
+        const stamp=new Date(Math.max(Date.now(),(Date.parse(journalRevision)||0)+1)).toISOString();
+        const body={value:JSON.parse(value),updated_at:stamp};
+        const table=sbClient.from('kv_store');
+        const query=journalRevision===null ? table.insert({key,...body}) :
+          table.update(body).eq('key',key).eq('updated_at',journalRevision);
+        const {data,error}=await query.select('updated_at').maybeSingle();
+        if(error && error.code!=='23505') throw error;
+        if(!data) throw Object.assign(new Error('Журнал изменён в другом окне. Обновите страницу и повторите правку.'),{conflict:true});
+        journalRevision=data.updated_at;
+        return {key,value,shared:false};
+      }
       const { error } = await sbClient.from('kv_store').upsert({ key, value: JSON.parse(value), updated_at: new Date().toISOString() });
       if(error) throw error;
       return { key, value, shared: false };
@@ -1894,6 +1930,44 @@
   function todayISO(){ return new Date().toISOString().slice(0,10); }
   function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
   function esc(s){ return (s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  let taskFilter = '*';
+  function employeeName(id) {
+    return employees.find(p=>String(p.id)===String(id))?.fullName || '';
+  }
+  function ownerName(e) {
+    return e.assigneeId ? employeeName(e.assigneeId) || e.assigneeName || 'Сотрудник удалён' : 'Без исполнителя';
+  }
+  function employeeOptions(selected, people) {
+    return [...people].sort((a,b)=>a.fullName.localeCompare(b.fullName,'ru')).map(p=>
+      '<option value="'+esc(String(p.id))+'"'+(String(p.id)===selected?' selected':'')+'>'+esc(p.fullName)+'</option>').join('');
+  }
+  function taskFields(e) {
+    const id=String(e.assigneeId||'');
+    const missing=id&&!employeeName(id)?'<option selected value="'+esc(id)+'">'+esc(ownerName(e))+' (нет в справочнике)</option>':'';
+    return '<div class="oj-task-fields"'+(e.type==='task'?'':' hidden')+'><label>Исполнитель<select class="oj-task-person"><option value="">Без исполнителя</option>'+missing+employeeOptions(id,employees)+'</select></label>'+
+      '<label>Срок<input type="date" class="entryDue logEditDue" value="'+esc(e.dueDate||'')+'"></label>'+
+      '<label><input type="checkbox" class="entryDone logEditDone"'+(e.done?' checked':'')+'> Выполнено</label></div>';
+  }
+  function setTaskOwner(entry,form) {
+    const id=form.querySelector('.oj-task-person').value;
+    entry.taskId ||= crypto.randomUUID();
+    entry.assigneeId=id||null;
+    entry.assigneeName=id ? employeeName(id)||entry.assigneeName||'' : '';
+    entry.taskUpdatedAt=new Date().toISOString();
+  }
+  function taskMeta(e){
+    return '<div class="oj-task-meta"><span class="oj-task-owner">'+esc(ownerName(e))+'</span>'+
+      (e.taskId?'<details><summary title="Показать идентификатор задачи">ID ▾</summary><code>'+esc(e.taskId)+'</code></details>':'<span>ID появится при сохранении</span>')+'</div>';
+  }
+  function ensureTaskIds(){
+    const seen=new Set();
+    for(const obj of objects) for(const entry of obj.log||[]){
+      if(entry.type!=='task') continue;
+      if(!entry.taskId || typeof entry.taskId!=='string' || seen.has(entry.taskId)) entry.taskId=crypto.randomUUID();
+      seen.add(entry.taskId);
+    }
+  }
   function docRowHtml(key, label, docs, dates, notes, showNotes){
     return `<div class="oj-doc-block">
       <div class="oj-doc-row">
@@ -1912,6 +1986,7 @@
       else{ objects = []; }
     }catch(e){
       objects = [];
+    savedObjects=JSON.stringify(objects);
     }
     let migrated = false;
     objects.forEach(o => {
@@ -1929,22 +2004,42 @@
     if(migrated) await saveObjects();
   }
   async function saveObjects(){
-    const maxRetries = 2;
-    for(let attempt = 0; attempt <= maxRetries; attempt++){
+    ensureTaskIds();
+    const snapshot=JSON.stringify(objects);
+    const commit=async()=>{
       try{
-        const res = await window.storage.set(STORAGE_KEY, JSON.stringify(objects), false);
-        if(res) return true;
-        throw new Error('пустой ответ от хранилища');
-      }catch(e){
-        console.error('Storage error (попытка ' + (attempt+1) + ')', e);
-        if(attempt < maxRetries){
-          await new Promise(r => setTimeout(r, 500 * (attempt + 1)));
-          continue;
-        }
-        showToast('Не удалось сохранить после нескольких попыток: ' + (e && e.message ? e.message : e) + '. Похоже на временный сбой сервиса — попробуйте сохранить ещё раз через минуту.', true);
+        const result=await window.storage.set(STORAGE_KEY,snapshot,false);
+        if(!result) throw new Error('Нет подтверждения записи');
+        savedObjects=snapshot;
+        return true;
+      }catch(error){
+        objects=JSON.parse(savedObjects);
+        editingLogEntry=null;
+        renderAll();
+        showToast('Не сохранено. '+error.message,true);
         return false;
       }
-    }
+    };
+    writeQueue=writeQueue.then(previous=>previous ? commit() : false);
+    const current=writeQueue;
+    const ok=await current;
+    if(current===writeQueue) writeQueue=Promise.resolve(true);
+    return ok;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   }
 
   async function loadEmployees(){
@@ -2097,7 +2192,7 @@
         if(!o) return;
         o.priority = nextPriority(o.priority);
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         renderList();
         showToast(priorityLabel(o.priority));
       });
@@ -2148,8 +2243,9 @@
         const o = objects.find(x => x.id === objId);
         if(!o || !o.log || !o.log[idx]) return;
         o.log[idx].done = el.checked;
+        o.log[idx].taskUpdatedAt = new Date().toISOString();
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         renderAll();
         showToast(el.checked ? 'Задача отмечена выполненной' : 'Задача возвращена в работу');
       });
@@ -2174,7 +2270,7 @@
         if(!ok) return;
         o.log.splice(idx, 1);
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         renderAll();
         showToast('Запись удалена');
       });
@@ -2208,18 +2304,24 @@
           showToast('Текст записи не может быть пустым.', true);
           return;
         }
-        const entry = {date, text, status: o.log[idx].status, type: type === 'task' ? 'task' : 'note'};
+        const entry = {...o.log[idx], date, text, type: type === 'task' ? 'task' : 'note'};
         if(type === 'task'){
+          setTaskOwner(entry,wrap);
           entry.dueDate = dueDate || undefined;
           entry.done = done;
+        }else{
+          for(const key of ['dueDate','done','assigneeId','assigneeName','taskUpdatedAt']) delete entry[key];
         }
         o.log[idx] = entry;
         o.updatedAt = todayISO();
         editingLogEntry = null;
-        await saveObjects();
+        if(!await saveObjects()) return;
         renderAll();
         showToast('Запись обновлена');
       });
+    });
+    listEl.querySelectorAll('.entryType,.logEditType').forEach(select=>{
+      on(select,'change',()=>{select.parentElement.querySelector('.oj-task-fields').hidden=select.value!=='task';});
     });
     const entryForm = listEl.querySelector('.oj-entryform');
     if(entryForm){
@@ -2247,7 +2349,7 @@
         o.employees = o.employees || [];
         o.employees.push(name);
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         renderAll();
         showToast('Сотрудник добавлен');
       });
@@ -2261,7 +2363,7 @@
         if(!o || !o.employees) return;
         o.employees.splice(idx, 1);
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         renderAll();
         showToast('Сотрудник удалён');
       });
@@ -2352,7 +2454,7 @@
         if(!o) return;
         o.commsLink = linkInput.value.trim();
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         renderAll();
         showToast('Ссылка сохранена');
       });
@@ -2366,7 +2468,7 @@
         if(!o) return;
         o.commsDeadline = commsDeadlineInput.value;
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         showToast('Срок сохранён');
       });
     }
@@ -2379,7 +2481,7 @@
         if(!o) return;
         o.contractAmount = contractAmountInput.value.trim();
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         showToast('Сумма сохранена');
       });
     }
@@ -2576,10 +2678,10 @@
                     <option value="note" ${e.type !== 'task' ? 'selected' : ''}>Заметка</option>
                     <option value="task" ${e.type === 'task' ? 'selected' : ''}>Задача</option>
                   </select>
-                  <input type="date" class="logEditDue" value="${e.dueDate || ''}" title="Срок (для задачи)" placeholder="Срок">
-                  <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:var(--ink-soft);">
-                    <input type="checkbox" class="logEditDone" ${e.done ? 'checked' : ''}> выполнено
-                  </label>
+                  ${taskFields(e)}
+
+
+
                 </div>
                 <input type="text" class="logEditText" value="${esc(e.text)}">
                 <div class="oj-log-edit-actions">
@@ -2589,10 +2691,10 @@
               </div>`;
             }
             return `
-              <div class="oj-log-entry${e.type === 'task' ? ' is-task' : ''}">
+              <div data-task-id="${esc(e.taskId||'')}" data-assignee-id="${esc(String(e.assigneeId||''))}" class="oj-log-entry${e.type === 'task' ? ' is-task' : ''}">
                 <div class="oj-log-date">${fmtDate(e.date)}</div>
                 ${e.type === 'task' ? `<input type="checkbox" class="oj-log-task-check" data-log-idx="${idx}" ${e.done ? 'checked' : ''} title="Отметить выполненной">` : ``}
-                <div class="oj-log-text${e.type === 'task' && e.done ? ' done' : ''}">${esc(e.text)}</div>
+                <div class="oj-task-body"><div class="oj-log-text${e.type === 'task' && e.done ? ' done' : ''}">${esc(e.text)}</div>${e.type==='task'?taskMeta(e):''}</div>
                 ${e.type === 'task' && e.dueDate ? `<div class="oj-log-due${!e.done && e.dueDate < todayISO() ? ' late' : ''}${!e.done && e.dueDate === todayISO() ? ' today' : ''}">до ${fmtDate(e.dueDate)}</div>` : ``}
                 <button type="button" class="oj-log-edit-btn" data-log-idx="${idx}" title="Изменить запись">✎</button>
                 <button type="button" class="oj-log-del-btn" data-log-idx="${idx}" title="Удалить запись">✕</button>
@@ -2609,10 +2711,10 @@
           <option value="task">Задача</option>
         </select>
         <input type="text" class="entryText" placeholder="Новая запись…">
-        <input type="date" class="entryDue" title="Срок (для задачи)" placeholder="Срок">
-        <label class="oj-entrydone-label" title="Отметить задачу сразу выполненной">
-          <input type="checkbox" class="entryDone"> выполнено
-        </label>
+        ${taskFields({})}
+
+
+
         <button type="button" class="oj-btn oj-btn-ghost entryAddBtn">Добавить</button>
       </div>
       </div>
@@ -2639,7 +2741,7 @@
       o.docDates[docKey] = todayISO();
     }
     o.updatedAt = todayISO();
-    await saveObjects();
+    if(!await saveObjects()) return;
     renderList();
   }
 
@@ -2649,7 +2751,7 @@
     o.docDates = o.docDates || {};
     o.docDates[docKey] = value;
     o.updatedAt = todayISO();
-    await saveObjects();
+    if(!await saveObjects()) return;
   }
 
   async function setDocNote(id, docKey, value){
@@ -2658,7 +2760,7 @@
     o.docNotes = o.docNotes || {};
     o.docNotes[docKey] = value;
     o.updatedAt = todayISO();
-    await saveObjects();
+    if(!await saveObjects()) return;
   }
 
   async function setWorkTypeNote(id, wt, value){
@@ -2667,7 +2769,7 @@
     o.workTypeNotes = o.workTypeNotes || {};
     o.workTypeNotes[wt] = value;
     o.updatedAt = todayISO();
-    await saveObjects();
+    if(!await saveObjects()) return;
   }
 
   async function submitLogEntry(id, formEl){
@@ -2686,12 +2788,13 @@
       o.log = o.log || [];
       const entry = {date, text, type: type === 'task' ? 'task' : 'note'};
       if(type === 'task'){
+        setTaskOwner(entry,formEl);
         entry.dueDate = dueDate || undefined;
         entry.done = doneChecked;
       }
       o.log.push(entry);
       o.updatedAt = todayISO();
-      await saveObjects();
+      if(!await saveObjects()) return;
       renderAll();
       showToast(type === 'task' ? 'Задача добавлена' : 'Запись добавлена');
     }catch(e){
@@ -2705,7 +2808,7 @@
       const ok = await askConfirm('Удалить объект и всю историю по нему без возможности восстановления?', 'Удалить');
       if(ok){
         objects = objects.filter(o => o.id !== id);
-        await saveObjects();
+        if(!await saveObjects()) return;
         expandedId = null;
         renderAll();
         showToast('Объект удалён');
@@ -2718,7 +2821,7 @@
       o.archived = !o.archived;
       o.updatedAt = todayISO();
       expandedId = null;
-      await saveObjects();
+      if(!await saveObjects()) return;
       renderAll();
       showToast(o.archived ? '«' + o.name + '» отправлен в архив' : '«' + o.name + '» возвращён из архива');
     }else if(action === 'duplicate'){
@@ -2746,7 +2849,7 @@
         log: [{date: now, text: `Создан на основе объекта «${src.name}».`, status: 'contract'}],
       };
       objects.push(copy);
-      await saveObjects();
+      if(!await saveObjects()) return;
       expandedId = copy.id;
       editingLogEntry = null;
       renderAll();
@@ -2764,10 +2867,14 @@
     activeObjects.forEach(o => {
       (o.log||[]).forEach((e, idx) => {
         if(e.type === 'task' && !e.done){
-          openTasks.push({objId: o.id, objName: o.name, logIdx: idx, text: e.text, dueDate: e.dueDate || ''});
+          openTasks.push({owner:ownerName(e), assigneeId:String(e.assigneeId||""), taskId:e.taskId||"", objId: o.id, objName: o.name, logIdx: idx, text: e.text, dueDate: e.dueDate || ''});
         }
       });
     });
+    const owners = new Map(openTasks.filter(t=>t.assigneeId).map(t=>[t.assigneeId,{id:t.assigneeId,fullName:t.owner}]));
+    const allCount=openTasks.length;
+    if(taskFilter!=='*' && taskFilter && !owners.has(taskFilter)) taskFilter='*';
+    if(taskFilter!=='*') for(let i=openTasks.length-1;i>=0;i--) if(openTasks[i].assigneeId!==taskFilter) openTasks.splice(i,1);
     openTasks.sort((a,b) => {
       const objCmp = a.objName.localeCompare(b.objName, 'ru', {numeric:true, sensitivity:'base'});
       if(objCmp !== 0) return objCmp;
@@ -2779,13 +2886,14 @@
     const today = todayISO();
     const tasksBlock = `
       <div class="oj-chart-block">
-        <div class="oj-chart-title">Открытые задачи по всем объектам (${openTasks.length})</div>
+        <div class="oj-chart-title">Открытые задачи · ${openTasks.length} из ${allCount}</div>
+        <label class="oj-assignee-filter">Исполнитель<select id="ojTaskFilter"><option value="*">Все исполнители</option><option value="" ${taskFilter===''?'selected':''}>Без исполнителя</option>${employeeOptions(taskFilter,owners.values())}</select></label>
         ${openTasks.length ? `<div class="oj-tasks-summary-list">
           ${openTasks.map(t => `
-            <div class="oj-tasks-summary-row" data-jump-obj="${t.objId}">
+            <div class="oj-tasks-summary-row" data-task-id="${esc(t.taskId)}" data-jump-obj="${t.objId}">
               <input type="checkbox" class="oj-tasks-summary-check" data-obj-id="${t.objId}" data-log-idx="${t.logIdx}" title="Отметить выполненной">
               <div class="oj-tasks-summary-obj">${esc(t.objName)}</div>
-              <div class="oj-tasks-summary-text">${esc(t.text)}</div>
+              <div class="oj-tasks-summary-text">${esc(t.text)}<div class="oj-task-meta">${esc(t.owner)}</div></div>
               <div class="oj-log-due${t.dueDate && t.dueDate < today ? ' late' : ''}${t.dueDate === today ? ' today' : ''}" style="flex:0 0 auto;">${t.dueDate ? fmtDate(t.dueDate) : 'без срока'}</div>
             </div>
           `).join('')}
@@ -2793,6 +2901,7 @@
       </div>`;
 
     wrap.innerHTML = tasksBlock;
+    on(wrap.querySelector('#ojTaskFilter'),'change',ev=>{taskFilter=ev.target.value;renderSummary();});
     wrap.querySelectorAll('.oj-tasks-summary-check').forEach(el => {
       on(el, 'click', ev => ev.stopPropagation());
       on(el, 'change', async () => {
@@ -2800,8 +2909,9 @@
         const idx = parseInt(el.dataset.logIdx, 10);
         if(!o || !o.log || !o.log[idx]) return;
         o.log[idx].done = true;
+        o.log[idx].taskUpdatedAt = new Date().toISOString();
         o.updatedAt = todayISO();
-        await saveObjects();
+        if(!await saveObjects()) return;
         renderAll();
         showToast('Задача отмечена выполненной');
       });
@@ -2828,12 +2938,12 @@
     rows.push(['', '', '']);
 
     rows.push([csvEsc('Открытые задачи по всем объектам'), '', '']);
-    rows.push([csvEsc('Объект'), csvEsc('Задача'), csvEsc('Срок')]);
+    rows.push([csvEsc('Объект'), csvEsc('Задача'), csvEsc('Срок'), csvEsc('Исполнитель'), csvEsc('ID задачи')]);
     const openTasks = [];
     activeObjects.forEach(o => {
       (o.log||[]).forEach(e => {
         if(e.type === 'task' && !e.done){
-          openTasks.push({objName: o.name, text: e.text, dueDate: e.dueDate || ''});
+          openTasks.push({owner:ownerName(e), assigneeId:String(e.assigneeId||""), taskId:e.taskId||"", objName: o.name, text: e.text, dueDate: e.dueDate || ''});
         }
       });
     });
@@ -2847,7 +2957,7 @@
     });
     if(openTasks.length){
       openTasks.forEach(t => {
-        rows.push([csvEsc(t.objName), csvEsc(t.text), csvEsc(t.dueDate ? fmtDate(t.dueDate) : 'без срока')]);
+        rows.push([csvEsc(t.objName), csvEsc(t.text), csvEsc(t.dueDate ? fmtDate(t.dueDate) : 'без срока'),csvEsc(t.owner),csvEsc(t.taskId)]);
       });
     }else{
       rows.push([csvEsc('Открытых задач нет'), '', '']);
@@ -3567,7 +3677,7 @@
       objects.push(o);
       expandedId = o.id;
     }
-    await saveObjects();
+    if(!await saveObjects()) return;
     closeForm();
     renderAll();
     showToast('Сохранено');
@@ -3666,7 +3776,7 @@
       fileInput.value = '';
       if(!ok) return;
       objects = incomingObjects.map(o => ({...o, id: o.id || uid()}));
-      await saveObjects();
+      if(!await saveObjects()) return;
       if(incomingEmployees){
         employees = incomingEmployees.map(e => ({...e, id: e.id || uid()}));
         await saveEmployees();
@@ -3692,7 +3802,7 @@
     const ok = await askConfirm('Полностью очистить журнал? Это действие необратимо.', 'Очистить');
     if(ok){
       objects = [];
-      await saveObjects();
+      if(!await saveObjects()) return;
       expandedId = null;
       renderAll();
       showToast('Журнал очищен');
