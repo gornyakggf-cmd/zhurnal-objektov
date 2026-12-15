@@ -1935,17 +1935,29 @@
   function employeeName(id) {
     return employees.find(p=>String(p.id)===String(id))?.fullName || '';
   }
-  function ownerName(e) {
-    return e.assigneeId ? employeeName(e.assigneeId) || e.assigneeName || 'Сотрудник удалён' : 'Без исполнителя';
+  function objectOwner(o){
+    const raw=String(o?.responsible||'').trim();
+    if(!raw||/^(?:[-—–]+|нет|не назначен|не указан)$/i.test(raw)) return {id:'',name:''};
+    const tokens=s=>s.toLocaleLowerCase('ru').replaceAll('ё','е').split(/[.\s]+/).filter(Boolean);
+    const parts=tokens(raw);
+    const matches=employees.filter(p=>{
+      const full=tokens(p.fullName||'');
+      return parts.length>0&&parts[0]===full[0]&&parts.every((part,i)=>part===full[i]||(i>0&&part.length===1&&full[i]?.startsWith(part)));
+    });
+    return matches.length===1 ? {id:String(matches[0].id),name:matches[0].fullName} : {id:'object:'+raw,name:raw};
+  }
+  function ownerName(e,o) {
+    return e.assigneeId ? employeeName(e.assigneeId) || e.assigneeName || 'Сотрудник удалён' : objectOwner(o).name || 'Без исполнителя';
   }
   function employeeOptions(selected, people) {
     return [...people].sort((a,b)=>a.fullName.localeCompare(b.fullName,'ru')).map(p=>
       '<option value="'+esc(String(p.id))+'"'+(String(p.id)===selected?' selected':'')+'>'+esc(p.fullName)+'</option>').join('');
   }
-  function taskFields(e) {
+  function taskFields(e,o) {
+    const inherited=objectOwner(o).name;
     const id=String(e.assigneeId||'');
     const missing=id&&!employeeName(id)?'<option selected value="'+esc(id)+'">'+esc(ownerName(e))+' (нет в справочнике)</option>':'';
-    return '<div class="oj-task-fields"'+(e.type==='task'?'':' hidden')+'><label>Исполнитель<select class="oj-task-person"><option value="">Без исполнителя</option>'+missing+employeeOptions(id,employees)+'</select></label>'+
+    return '<div class="oj-task-fields"'+(e.type==='task'?'':' hidden')+'><label>Исполнитель<select class="oj-task-person"><option value="">'+(inherited?'По объекту · '+esc(inherited):'По объекту · не назначен')+'</option>'+missing+employeeOptions(id,employees)+'</select></label>'+
       '<label>Срок<input type="date" class="entryDue logEditDue" value="'+esc(e.dueDate||'')+'"></label>'+
       '<label><input type="checkbox" class="entryDone logEditDone"'+(e.done?' checked':'')+'> Выполнено</label></div>';
   }
@@ -1956,8 +1968,8 @@
     entry.assigneeName=id ? employeeName(id)||entry.assigneeName||'' : '';
     entry.taskUpdatedAt=new Date().toISOString();
   }
-  function taskMeta(e){
-    return '<div class="oj-task-meta"><span class="oj-task-owner">'+esc(ownerName(e))+'</span>'+
+  function taskMeta(e,o){
+    return '<div class="oj-task-meta"><span class="oj-task-owner">'+esc(ownerName(e,o))+(!e.assigneeId&&objectOwner(o).name?' · по объекту':'')+'</span>'+
       (e.taskId?'<details><summary title="Показать идентификатор задачи">ID ▾</summary><code>'+esc(e.taskId)+'</code></details>':'<span>ID появится при сохранении</span>')+'</div>';
   }
   function ensureTaskIds(){
@@ -2678,7 +2690,7 @@
                     <option value="note" ${e.type !== 'task' ? 'selected' : ''}>Заметка</option>
                     <option value="task" ${e.type === 'task' ? 'selected' : ''}>Задача</option>
                   </select>
-                  ${taskFields(e)}
+                  ${taskFields(e,o)}
 
 
 
@@ -2694,7 +2706,7 @@
               <div data-task-id="${esc(e.taskId||'')}" data-assignee-id="${esc(String(e.assigneeId||''))}" class="oj-log-entry${e.type === 'task' ? ' is-task' : ''}">
                 <div class="oj-log-date">${fmtDate(e.date)}</div>
                 ${e.type === 'task' ? `<input type="checkbox" class="oj-log-task-check" data-log-idx="${idx}" ${e.done ? 'checked' : ''} title="Отметить выполненной">` : ``}
-                <div class="oj-task-body"><div class="oj-log-text${e.type === 'task' && e.done ? ' done' : ''}">${esc(e.text)}</div>${e.type==='task'?taskMeta(e):''}</div>
+                <div class="oj-task-body"><div class="oj-log-text${e.type === 'task' && e.done ? ' done' : ''}">${esc(e.text)}</div>${e.type==='task'?taskMeta(e,o):''}</div>
                 ${e.type === 'task' && e.dueDate ? `<div class="oj-log-due${!e.done && e.dueDate < todayISO() ? ' late' : ''}${!e.done && e.dueDate === todayISO() ? ' today' : ''}">до ${fmtDate(e.dueDate)}</div>` : ``}
                 <button type="button" class="oj-log-edit-btn" data-log-idx="${idx}" title="Изменить запись">✎</button>
                 <button type="button" class="oj-log-del-btn" data-log-idx="${idx}" title="Удалить запись">✕</button>
@@ -2711,7 +2723,7 @@
           <option value="task">Задача</option>
         </select>
         <input type="text" class="entryText" placeholder="Новая запись…">
-        ${taskFields({})}
+        ${taskFields({},o)}
 
 
 
@@ -2867,7 +2879,7 @@
     activeObjects.forEach(o => {
       (o.log||[]).forEach((e, idx) => {
         if(e.type === 'task' && !e.done){
-          openTasks.push({owner:ownerName(e), assigneeId:String(e.assigneeId||""), taskId:e.taskId||"", objId: o.id, objName: o.name, logIdx: idx, text: e.text, dueDate: e.dueDate || ''});
+          openTasks.push({owner:ownerName(e,o), assigneeId:String(e.assigneeId||objectOwner(o).id), taskId:e.taskId||"", objId: o.id, objName: o.name, logIdx: idx, text: e.text, dueDate: e.dueDate || ''});
         }
       });
     });
@@ -2943,7 +2955,7 @@
     activeObjects.forEach(o => {
       (o.log||[]).forEach(e => {
         if(e.type === 'task' && !e.done){
-          openTasks.push({owner:ownerName(e), assigneeId:String(e.assigneeId||""), taskId:e.taskId||"", objName: o.name, text: e.text, dueDate: e.dueDate || ''});
+          openTasks.push({owner:ownerName(e,o), assigneeId:String(e.assigneeId||objectOwner(o).id), taskId:e.taskId||"", objName: o.name, text: e.text, dueDate: e.dueDate || ''});
         }
       });
     });
