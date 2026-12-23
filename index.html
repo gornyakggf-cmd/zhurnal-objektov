@@ -977,6 +977,19 @@
   .ws-gantt-inner{--ws-label:116px;--ws-amount:70px}
   .ws-gantt-label.ws-indent{padding-left:12px}
 }
+
+/* Статусы объектов (не заменяют этап работ или режим активности). */
+.oj-lifecycle-counters{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px;}
+.oj-lifecycle-counter{display:flex;align-items:center;gap:10px;justify-content:space-between;flex:1 1 155px;text-align:left;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:var(--radius);padding:10px 12px;font:inherit;font-size:12px;cursor:pointer;min-width:0;}
+.oj-lifecycle-counter[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
+.oj-lifecycle-counter strong{font-family:var(--font-mono);font-size:20px;line-height:1;}
+.oj-lifecycle-badge{display:inline-flex;align-items:center;border-radius:4px;padding:3px 7px;font-size:11px;font-weight:600;white-space:nowrap;line-height:1.3;}
+.oj-life-work{background:#E7EEF6;color:#245892;}
+.oj-life-suspended{background:#E8EAE8;color:#575F59;}
+.oj-life-awaiting_payment{background:#F8E8CF;color:#98510B;}
+.oj-life-closed{background:#DCEEE1;color:#28613C;}
+.oj-detail-lifecycle{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 14px;}
+.oj-detail-lifecycle label{font-size:12px;font-weight:600;color:var(--ink-soft);}
 </style>
 </head>
 <body>
@@ -1008,6 +1021,7 @@
     <button class="oj-btn oj-btn-primary" id="ojAddBtn">+ Объект</button>
   </div>
 
+  <div class="oj-lifecycle-counters" id="ojLifecycleCounters" aria-label="Статусы объектов"></div>
   <div class="oj-toolbar">
     <input class="oj-input" id="ojSearch" type="text" placeholder="Поиск по названию, заказчику, адресу, ответственному…">
     <select class="oj-select" id="ojFilterType"><option value="">Все виды работ</option></select>
@@ -1017,6 +1031,7 @@
       <option value="passive">Только пассивные</option>
       <option value="none">Без режима</option>
     </select>
+    <select class="oj-select" id="ojFilterLifecycle" aria-label="Статус объекта"><option value="">Все статусы</option><option value="work">В работе</option><option value="suspended">Приостановлен</option><option value="awaiting_payment">Ожидает оплаты</option><option value="closed">Полностью закрыт</option></select>
     <select class="oj-select" id="ojSortField">
       <option value="name" selected>Сортировка: название</option>
       <option value="deadline">Сортировка: срок сдачи</option>
@@ -1069,6 +1084,8 @@
         <option value="rate">Сортировка: ставка</option>
       </select>
       <button class="oj-btn oj-btn-ghost" id="empSortDir" title="Изменить направление сортировки">↑ по возрастанию</button>
+      <button type="button" class="oj-btn oj-btn-ghost" id="empExportFiltered">Excel · по фильтрам</button>
+      <button type="button" class="oj-btn oj-btn-ghost" id="empExportAll">Excel · весь список</button>
     </div>
 
     <div class="oj-staff-table-wrap">
@@ -1103,6 +1120,8 @@
     <div class="oj-toolbar">
       <input class="oj-input" id="vehSearch" type="text" placeholder="Поиск: марка, номер, водитель, город…">
       <select class="oj-select" id="vehFilterOwner"><option value="">Любой собственник</option></select>
+      <button type="button" class="oj-btn oj-btn-ghost" id="vehExportFiltered">Excel · по фильтрам</button>
+      <button type="button" class="oj-btn oj-btn-ghost" id="vehExportAll">Excel · весь список</button>
     </div>
 
     <div class="oj-staff-table-wrap">
@@ -1173,6 +1192,10 @@
     <div class="oj-field">
       <label>№ договора</label>
       <input type="text" id="fContract">
+    </div>
+    <div class="oj-field">
+      <label for="fLifecycle">Статус объекта</label>
+      <select id="fLifecycle"><option value="work">В работе</option><option value="suspended">Приостановлен</option><option value="awaiting_payment">Ожидает оплаты</option><option value="closed">Полностью закрыт</option></select>
     </div>
     <div class="oj-field">
       <label>Вид работ</label>
@@ -1710,6 +1733,35 @@
   let docNotesVisible = new Set();
   let filterType = '';
   let filterPriority = '';
+  let filterLifecycle = '';
+  const OBJECT_LIFECYCLE = Object.freeze({work:'В работе',suspended:'Приостановлен',awaiting_payment:'Ожидает оплаты',closed:'Полностью закрыт'});
+  function objectLifecycle(o){
+    return Object.prototype.hasOwnProperty.call(OBJECT_LIFECYCLE,o.objectLifecycle) ? o.objectLifecycle : 'work';
+  }
+  function lifecycleCounts(items){
+    const counts = {work:0,suspended:0,awaiting_payment:0,closed:0};
+    items.forEach(o => counts[objectLifecycle(o)]++);
+    return counts;
+  }
+  function resetObjectFilters(){
+    filterType = filterPriority = filterLifecycle = searchTerm = '';
+    $('#ojSearch').value = filterTypeEl.value = $('#ojFilterPriority').value = $('#ojFilterLifecycle').value = '';
+  }
+  function renderLifecycleCounters(){
+    const scope = objects.filter(o => Boolean(o.archived) === showArchived);
+    const counts = lifecycleCounts(scope);
+    const wrap = $('#ojLifecycleCounters');
+    wrap.innerHTML = '<button type="button" class="oj-lifecycle-counter" data-lifecycle-filter="" aria-pressed="' + String(!filterLifecycle) + '"><span>' + (showArchived ? 'Всего в архиве' : 'Всего в журнале') + '</span><strong>' + scope.length + '</strong></button>' +
+      Object.entries(OBJECT_LIFECYCLE).map(([key,label]) => '<button type="button" class="oj-lifecycle-counter" data-lifecycle-filter="' + key + '" aria-pressed="' + String(filterLifecycle===key) + '"><span class="oj-lifecycle-badge oj-life-' + key + '">' + label + '</span><strong>' + counts[key] + '</strong></button>').join('');
+    wrap.querySelectorAll('[data-lifecycle-filter]').forEach(btn => on(btn,'click',() => {
+      const key = btn.dataset.lifecycleFilter;
+      resetObjectFilters();
+      filterLifecycle = key;
+      $('#ojFilterLifecycle').value = key;
+      expandedId = null;
+      renderList();
+    }));
+  }
   let showArchived = false;
   let searchTerm = '';
   let sortField = 'name';
@@ -2164,6 +2216,7 @@
     return objects.filter(o => {
       if(showArchived){ if(!o.archived) return false; }
       else{ if(o.archived) return false; }
+      if(filterLifecycle && objectLifecycle(o) !== filterLifecycle) return false;
       if(filterType && !(o.workTypes||[]).includes(filterType)) return false;
       if(filterPriority === 'none'){ if(o.priority) return false; }
       else if(filterPriority && o.priority !== filterPriority) return false;
@@ -2176,6 +2229,7 @@
   }
 
   function renderList(){
+    renderLifecycleCounters();
     const archivedCount = objects.filter(o => o.archived).length;
     const toggleBtn = $('#ojArchiveToggleBtn');
     if(toggleBtn) toggleBtn.textContent = showArchived ? '← Активные объекты' : 'В архиве (' + archivedCount + ')';
@@ -2223,6 +2277,17 @@
         }
         editingLogEntry = null;
         renderList();
+      });
+    });
+    listEl.querySelectorAll('.oj-lifecycle-inline').forEach(el => {
+      on(el,'change',async () => {
+        const o = objects.find(x => x.id === el.dataset.objectId);
+        if(!o || !Object.prototype.hasOwnProperty.call(OBJECT_LIFECYCLE,el.value)) return;
+        o.objectLifecycle = el.value;
+        o.updatedAt = todayISO();
+        if(!await saveObjects()) return;
+        renderAll();
+        showToast('Статус: ' + OBJECT_LIFECYCLE[o.objectLifecycle]);
       });
     });
     listEl.querySelectorAll('[data-action]').forEach(el => {
@@ -2512,7 +2577,8 @@
 
   function rowHtml(o){
     const isOpen = allExpanded || expandedId === o.id;
-    const late = o.deadline && o.deadline < todayISO() && o.status !== 'office';
+    const life = objectLifecycle(o);
+    const late = o.deadline && o.deadline < todayISO() && o.status !== 'office' && life !== 'awaiting_payment' && life !== 'closed';
     const priorityClass = o.priority ? ' oj-row-' + o.priority : '';
     const misc = isMiscObj(o);
     return `
@@ -2524,6 +2590,7 @@
           <div class="oj-row-sub">${esc(o.customer||'—')}${o.responsible?' · Отв.: '+esc(o.responsible):''}${o.contract?' · № '+esc(o.contract):''}${o.address?' · '+esc(o.address):''}</div>
         </div>
         <div class="oj-row-meta">
+          <span class="oj-lifecycle-badge oj-life-${life}">${OBJECT_LIFECYCLE[life]}</span>
           <span class="oj-deadline ${late?'late':''}">${o.deadline ? fmtDate(o.deadline) + (late?' · просрочен':'') : 'без срока'}</span>
         </div>
         <span class="oj-chevron">▶</span>
@@ -2550,6 +2617,7 @@
     const availableEmployees = employees.filter(e => e.objectId !== o.id);
     return `
     <div class="oj-row-body">
+      <div class="oj-detail-lifecycle"><label for="lifecycle-${esc(o.id)}">Статус объекта</label><select class="oj-select oj-lifecycle-inline" id="lifecycle-${esc(o.id)}" data-object-id="${esc(o.id)}">${Object.entries(OBJECT_LIFECYCLE).map(([key,label]) => `<option value="${key}" ${objectLifecycle(o)===key?'selected':''}>${label}</option>`).join('')}</select></div>
       ${isMisc ? `
       <div style="color:var(--ink-faint);font-size:12.5px;font-style:italic;margin-bottom:14px;">
         Объект «Разное» — без чек-листа геодезических работ. Используйте журнал ниже для заметок и разовых задач.
@@ -2853,6 +2921,7 @@
         deadline: '',
         workTypes: (src.workTypes || []).slice(),
         status: 'contract',
+        objectLifecycle: 'work',
         docs: {},
         commsLink: '',
         employees: [],
@@ -2931,6 +3000,14 @@
     wrap.querySelectorAll('[data-jump-obj]').forEach(el => {
       on(el, 'click', () => {
         expandedId = el.dataset.jumpObj;
+        const target = objects.find(o => o.id === expandedId);
+        if(target && !getFiltered().includes(target)){
+          showArchived = Boolean(target.archived);
+          $('#ojArchiveToggleBtn').classList.toggle('oj-btn-primary',showArchived);
+          $('#ojArchiveToggleBtn').classList.toggle('oj-btn-ghost',!showArchived);
+          $('#ojAddBtn').hidden = showArchived;
+          resetObjectFilters();
+        }
         renderAll();
         setTimeout(() => {
           const rowEl = document.querySelector('.oj-row[data-id="' + CSS.escape(expandedId) + '"]');
@@ -3364,6 +3441,65 @@
     });
   }
 
+
+  /* --- Экспорт справочников в Excel (не изменяет данные) --- */
+  function employeeExportRows(items){
+    return items.map(e => [
+      e.fullName ?? '', e.company ?? '', e.department ?? '', e.position ?? '',
+      objects.find(o => o.id === e.objectId)?.name ?? '', e.hireDate ? fmtDate(e.hireDate) : '',
+      EMP_STATUS_META[e.status]?.label ?? e.status ?? ''
+    ]);
+  }
+  function vehicleExportRows(items){
+    return items.map(v => [
+      v.brand ?? '', v.model ?? '', v.year ?? '', v.plate ?? '', v.location ?? '',
+      v.owner ?? '', v.driver ?? '', v.mileage === '' || v.mileage == null ? '' :
+        (Number.isFinite(Number(v.mileage)) ? Number(v.mileage) : String(v.mileage)),
+      v.osagoUntil ? fmtDate(v.osagoUntil) : '', v.inspectionUntil ? fmtDate(v.inspectionUntil) : ''
+    ]);
+  }
+  async function exportDirectory(kind,all,btn){
+    const staff = kind === 'staff';
+    const items = staff ? (all ? employees.slice().sort(compareEmployees) : getFilteredEmployees()) :
+      (all ? vehicles.slice().sort(compareVehicles) : getFilteredVehicles());
+    const headers = staff ? ['ФИО','Компания','Подразделение','Должность','Объект','Дата приёма','Статус'] :
+      ['Марка','Модель','Год','Гос. номер','Город / объект','Собственник','Водитель','Пробег, км','ОСАГО до','ТО до'];
+    const widths = staff ? [36,26,34,32,42,18,22] : [19,26,12,18,34,28,30,17,17,17];
+    const title = staff ? 'Сотрудники' : 'Автомобили';
+    const rows = staff ? employeeExportRows(items) : vehicleExportRows(items);
+    if(!rows.length){showToast('Нет записей для экспорта.',true);return;}
+    btn.disabled = true;
+    try{
+      const ExcelJS = await workSchedule.excelLibrary();
+      const book = new ExcelJS.Workbook();
+      const sheet = book.addWorksheet(title,{views:[{state:'frozen',ySplit:1}]});
+      sheet.columns = headers.map((header,i) => ({header,width:widths[i]}));
+      sheet.addRows(rows);
+      sheet.getRow(1).font = {bold:true,color:{argb:'FFFFFFFF'}};
+      sheet.getRow(1).fill = {type:'pattern',pattern:'solid',fgColor:{argb:'FF304B40'}};
+      sheet.getRow(1).alignment = {wrapText:true,vertical:'middle'};
+      sheet.getRow(1).height = 28;
+      sheet.autoFilter = {from:{row:1,column:1},to:{row:rows.length+1,column:headers.length}};
+      const buffer = await book.xlsx.writeBuffer();
+      const url = URL.createObjectURL(new Blob([buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = title + ' — ' + (all ? 'все' : 'по фильтрам') + ' — ' + todayISO() + '.xlsx';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url),30000);
+      showToast('Экспорт: ' + rows.length + ' записей');
+    }catch(error){
+      showToast('Не удалось выгрузить Excel: ' + (error?.message || error),true);
+    }finally{btn.disabled = false;}
+  }
+  [['empExportFiltered','staff',false],['empExportAll','staff',true],
+   ['vehExportFiltered','vehicles',false],['vehExportAll','vehicles',true]].forEach(([id,kind,all]) => {
+     const btn = $('#'+id);
+     on(btn,'click',() => exportDirectory(kind,all,btn));
+   });
+
   /* --- Автомобили: панель добавления/редактирования --- */
   const vehOverlay = $('#ojVehOverlay');
   const vehPanel = $('#ojVehPanel');
@@ -3628,6 +3764,7 @@
     $('#fResponsible').value = o ? (o.responsible||'') : '';
     $('#fCustomerResponsible').value = o ? (o.customerResponsible||'') : '';
     $('#fDeadline').value = o ? (o.deadline||'') : '';
+    $('#fLifecycle').value = o ? objectLifecycle(o) : 'work';
     $('#fNote').value = '';
     document.querySelectorAll('.wtCheck').forEach(cb => {
       cb.checked = o ? (o.workTypes||[]).includes(cb.value) : false;
@@ -3665,6 +3802,7 @@
       o.responsible = $('#fResponsible').value.trim();
       o.customerResponsible = $('#fCustomerResponsible').value.trim();
       o.deadline = $('#fDeadline').value;
+      o.objectLifecycle = objectLifecycle({objectLifecycle:$('#fLifecycle').value});
       o.workTypes = workTypes;
       o.updatedAt = todayISO();
       if(note){
@@ -3674,7 +3812,7 @@
     }else{
       const o = {
         id: uid(),
-        name, workTypes, status: 'contract',
+        name, workTypes, status: 'contract', objectLifecycle: objectLifecycle({objectLifecycle:$('#fLifecycle').value}),
         address: $('#fAddress').value.trim(),
         customer: $('#fCustomer').value.trim(),
         contract: $('#fContract').value.trim(),
@@ -3699,6 +3837,7 @@
   on($('#ojSearch'), 'input', (e) => { searchTerm = e.target.value; renderList(); });
   on(filterTypeEl, 'change', (e) => { filterType = e.target.value; renderList(); });
   on($('#ojFilterPriority'), 'change', (e) => { filterPriority = e.target.value; renderList(); });
+  on($('#ojFilterLifecycle'), 'change', e => { filterLifecycle = e.target.value; expandedId = null; renderList(); });
   on($('#ojSortField'), 'change', (e) => { sortField = e.target.value; renderList(); });
   on($('#ojSortDir'), 'click', () => {
     sortDir = (sortDir === 'asc') ? 'desc' : 'asc';
@@ -4306,11 +4445,13 @@
       const object = objects.find(o => o.id === id);
       if (!object) return;
       showArchived = Boolean(object.archived);
+      $('#ojArchiveToggleBtn').classList.toggle('oj-btn-primary',showArchived);
+      $('#ojArchiveToggleBtn').classList.toggle('oj-btn-ghost',!showArchived);
+      $('#ojAddBtn').hidden = showArchived;
       allExpanded = false;
       expandedId = id;
       if (!getFiltered().includes(object)) {
-        filterType = filterPriority = searchTerm = '';
-        $('#ojSearch').value = filterTypeEl.value = $('#ojFilterPriority').value = '';
+        resetObjectFilters();
       }
       $('#ojExpandAllBtn').textContent = 'Развернуть все';
       $('#ojExpandAllBtn').classList.remove('oj-btn-primary');
@@ -4760,7 +4901,7 @@
         state(ev.target.closest('[data-ws-object]').dataset.wsObject).table = ev.target.open;
       }
     },true);
-    return {card,mount,summary,load};
+    return {card,mount,summary,load,excelLibrary};
   })();
 
   checkAuthAndStart();
